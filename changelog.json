@@ -6,6 +6,16 @@
 			"changes": [
 				{
 					"kind": "changed",
+					"summary": "Depends on @absolutejs/diagnostics 0.6.1, @absolutejs/errors 0.12.1, @absolutejs/handoff 0.1.1, @absolutejs/replay 0.4.1, so an app installs one copy of each instead of a nested older one"
+				}
+			],
+			"date": "2026-12-09",
+			"version": "0.8.2"
+		},
+		{
+			"changes": [
+				{
+					"kind": "changed",
 					"summary": "License: production use depends on good standing under any commercial agreement with the Licensor, and the license gains a termination clause with a 30-day cure period"
 				}
 			],
