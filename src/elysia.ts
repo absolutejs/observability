@@ -1,3 +1,5 @@
+import { gunzip } from "node:zlib";
+import { promisify } from "node:util";
 import { handoffErrorContext } from "@absolutejs/errors";
 import {
   errorsPlugin,
@@ -14,6 +16,33 @@ const HTTP_BAD_REQUEST = 400;
 const MAX_ERROR_EVENTS = 100;
 const MAX_REPLAY_CHUNKS = 200;
 const MAX_REPLAY_EVENTS = 10_000;
+const MAX_REPLAY_BYTES = 5_000_000;
+const decompress = promisify(gunzip);
+// Bound both the wire body and the expanded JSON before Elysia validates it.
+async function replayBody(request: Request) {
+  const reader = request.body?.getReader();
+  if (!reader) throw Error();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_REPLAY_BYTES) {
+        await reader.cancel();
+        throw Error();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const decoded = await decompress(Buffer.concat(chunks, size), {
+    maxOutputLength: MAX_REPLAY_BYTES,
+  });
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(decoded));
+}
 const MAX_DIAGNOSTIC_BYTES = 5_000_000;
 
 type RelayEnvironment = Record<string, string | undefined>;
@@ -196,6 +225,11 @@ export const createManagedObservabilityRelay = (
   options: ManagedObservabilityRelayOptions,
 ) => {
   const endpoint = normalizedEndpoint(options.endpoint);
+  const destination = (suffix: string) => {
+    const target = new URL(endpoint);
+    target.pathname = endpoint.pathname.replace(/\/+$/, "") + "/" + suffix;
+    return target;
+  };
   const doFetch: ObservabilityRelayFetch = options.fetch ?? globalThis.fetch;
   const redact = options.redact ?? ((value: string) => value);
   const upstream = async (url: URL, body: unknown, authorization = false) => {
@@ -206,6 +240,7 @@ export const createManagedObservabilityRelay = (
         "content-type": "application/json",
       },
       method: "POST",
+      redirect: "error",
     });
     if (!response.ok)
       throw new Error(`Observability upstream responded ${response.status}`);
@@ -216,7 +251,7 @@ export const createManagedObservabilityRelay = (
   ) => {
     const error = errorFrom(value);
     await upstream(
-      new URL(`${endpoint.pathname}/errors/ingest`, endpoint),
+      destination("errors/ingest"),
       {
         ...(options.environment ? { environment: options.environment } : {}),
         events: [
@@ -290,11 +325,7 @@ export const createManagedObservabilityRelay = (
               "Observability project does not match this runtime",
             );
           try {
-            await upstream(
-              new URL(`${endpoint.pathname}/errors/ingest`, endpoint),
-              body,
-              true,
-            );
+            await upstream(destination("errors/ingest"), body, true);
 
             return { accepted: body.events.length, project: options.project };
           } catch {
@@ -304,7 +335,23 @@ export const createManagedObservabilityRelay = (
       )
       .post(
         "/replays",
-        { body: ReplayUploadSchema },
+        {
+          body: ReplayUploadSchema,
+          parse: async ({ request, status }) => {
+            const encoding = request.headers
+              .get("content-encoding")
+              ?.trim()
+              .toLowerCase();
+            if (!encoding || encoding === "identity") return;
+            if (encoding !== "gzip")
+              return status(415, "Unsupported replay encoding");
+            try {
+              return await replayBody(request);
+            } catch {
+              return status(400, "Invalid or oversized replay body");
+            }
+          },
+        },
         async ({ body, status }) => {
           if (body.manifest.project !== options.project)
             return status(
@@ -312,11 +359,7 @@ export const createManagedObservabilityRelay = (
               "Replay project does not match this runtime",
             );
           try {
-            await upstream(
-              new URL(`${endpoint.pathname}/replays/ingest`, endpoint),
-              body,
-              true,
-            );
+            await upstream(destination("replays/ingest"), body, true);
 
             return {
               accepted: body.chunks.length,
@@ -369,11 +412,7 @@ export const createManagedObservabilityRelay = (
             return status(422, "Support report failed its privacy audit");
           }
           try {
-            await upstream(
-              new URL(`${endpoint.pathname}/diagnostics/ingest`, endpoint),
-              { bundle },
-              true,
-            );
+            await upstream(destination("diagnostics/ingest"), { bundle }, true);
             return { accepted: 1, id: bundle.manifest.id };
           } catch {
             return status(
@@ -387,10 +426,10 @@ export const createManagedObservabilityRelay = (
        * settings for this project: the token stays here, on the server. */
       .get("/config", async ({ status }) => {
         try {
-          const response = await doFetch(
-            new URL(`${endpoint.pathname}/config`, endpoint),
-            { headers: { authorization: `Bearer ${options.token}` } },
-          );
+          const response = await doFetch(destination("config"), {
+            redirect: "error",
+            headers: { authorization: `Bearer ${options.token}` },
+          });
           if (!response.ok)
             return status(
               HTTP_BAD_GATEWAY,
@@ -412,11 +451,7 @@ export const createManagedObservabilityRelay = (
             "Web Vital project does not match this runtime",
           );
         try {
-          await upstream(
-            new URL(`${endpoint.pathname}/vitals/ingest`, endpoint),
-            body,
-            true,
-          );
+          await upstream(destination("vitals/ingest"), body, true);
 
           return { accepted: 1, project: options.project };
         } catch {

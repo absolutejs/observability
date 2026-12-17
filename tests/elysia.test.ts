@@ -317,3 +317,48 @@ describe("managed observability relay", () => {
     expect(forwarded).toBe(false);
   });
 });
+
+test("gzip replays use the configured origin, enforce project fencing, and reject invalid bodies", async () => {
+  const requests: Request[] = [];
+  const app = createManagedObservabilityRelay({
+    endpoint: "https://control.example/",
+    project: PROJECT_ID,
+    token: "local-only",
+    fetch: async (url, init) => {
+      requests.push(new Request(url, init));
+      return Response.json({});
+    },
+  });
+  const send = (json: string, encoding = "gzip") =>
+    app.handle(
+      new Request("http://site.test/api/observability/replays", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-encoding": encoding,
+        },
+        body: Bun.gzipSync(Buffer.from(json)),
+      }),
+    );
+  const body = JSON.stringify({
+    chunks: [{ events: [], from: 0, seq: 0, to: 0 }],
+    manifest: {
+      chunkCount: 1,
+      durationMs: 0,
+      project: PROJECT_ID,
+      replayId: REPLAY_ID,
+      startedAt: 1,
+    },
+  });
+  expect((await send(body)).status).toBe(200);
+  expect(requests[0]?.url).toBe("https://control.example/replays/ingest");
+  expect(requests[0]?.redirect).toBe("error");
+  expect((await send(body.replace(PROJECT_ID, REPLAY_ID))).status).toBe(400);
+  expect((await send("bad")).status).toBeGreaterThanOrEqual(400);
+  expect((await send("{}")).status).toBeGreaterThanOrEqual(400);
+  expect(
+    (await send(body + " ".repeat(5_000_000))).status,
+  ).toBeGreaterThanOrEqual(400);
+  expect((await send(body, "br")).status).toBeGreaterThanOrEqual(400);
+  expect(requests).toHaveLength(1);
+});

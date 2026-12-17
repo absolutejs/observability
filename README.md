@@ -9,6 +9,10 @@ server exceptions, sanitized handled 5xx responses, and unexplained returned
 Its dormant Support Mode lets a user explicitly record, review, and send a
 privacy-audited support bundle without exposing the project write credential.
 
+## Relay compatibility
+
+Use 0.8.4 or later for Chromium replay uploads. The relay accepts JSON and gzip-compressed JSON. Compressed replay bodies and their expanded JSON each have a 5,000,000-byte limit. The configured endpoint may include a project path or just an origin. Use the final upstream URL because the relay rejects redirects.
+
 ## Browser and server correlation
 
 The browser receives only its non-secret project id. The relay reads the
