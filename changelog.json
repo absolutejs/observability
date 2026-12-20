@@ -5,6 +5,33 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "`@absolutejs/observability/health`: checks for `@absolutejs/health` that tell whether errors, replays, web vitals and problem reports reach the platform, whether its settings can be read, and whether browsers' reports are turned away",
+					"symbols": [
+						"createObservabilityHealthChecks",
+						"ObservabilityHealthOptions",
+						"ObservabilityHealthCheckName",
+						"ObservabilityHealthEvent",
+						"clearObservabilityHealthLog",
+						"manifest"
+					]
+				},
+				{
+					"kind": "fixed",
+					"summary": "The relay gives up on a platform that doesn't answer after 30 seconds (`timeoutMs`) instead of keeping the browser's request open",
+					"symbols": [
+						"ManagedObservabilityRelayOptions",
+						"createManagedObservabilityRelay",
+						"createManagedObservabilityRelayFromEnv"
+					]
+				}
+			],
+			"date": "2026-12-19",
+			"version": "0.9.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Accept bounded gzip replay uploads and keep authenticated relay requests on the configured upstream origin.",
 					"symbols": [
