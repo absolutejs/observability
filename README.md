@@ -116,3 +116,35 @@ Required server environment:
 
 Inputs are masked by default. Add `class="rr-block"` to elements that must
 never be recorded.
+
+The relay gives the platform 30 seconds to answer (`timeoutMs`).
+
+## Health checks
+
+`@absolutejs/observability/health` gives a status page the relay's checks, for
+[`@absolutejs/health`](https://github.com/absolutejs/health):
+
+```ts
+import { createHealthChecker } from "@absolutejs/health";
+import { createObservabilityHealthChecks } from "@absolutejs/observability/health";
+
+const checker = createHealthChecker({
+  checks: createObservabilityHealthChecks(),
+});
+```
+
+| Check                           | Audience | Warns                                                                                                                                    | Fails                                                   |
+| ------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `observability_errors`          | team     | 1% of errors didn't reach the platform, or one hasn't been answered for a minute (errors on the server and in browsers are judged apart) | 3 in a row or half of them; at once for a refused token |
+| `observability_replays`         | team     | as above, for replays                                                                                                                    | as above                                                |
+| `observability_vitals`          | team     | as above, for web vitals                                                                                                                 | as above                                                |
+| `observability_support`         | public   | as above, for problem reports                                                                                                            | as above                                                |
+| `observability_settings`        | team     | as above, for reading what to record                                                                                                     | as above; never for a platform that has no settings     |
+| `observability_browser_reports` | team     | half of at least 20 reports of one kind were turned away: for another project, of another shape or too large                             | never: anyone can send nonsense                         |
+
+Everything records as the relay runs, quiet is never broken, and messages never
+hold anything from a report. Options: `windowMs` (5 min), `failAfter` (3),
+`warnShare` (0.01), `warnRefusedShare` (0.5), `stuckAfterMs` (1 min), `graceMs`
+(2 min after start, while a failing check passes with `observed.wouldBe`),
+`exclude`, `describe` and `group`. The log is per process: each instance reports
+what it saw itself.

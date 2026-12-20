@@ -10,6 +10,13 @@ import type { HandoffSummary } from "@absolutejs/handoff";
 import { createSupportBundle } from "@absolutejs/diagnostics/support";
 import type { SupportBundle } from "@absolutejs/diagnostics";
 import { Elysia, ElysiaError, HTTPError, t } from "elysia";
+import {
+  recordObservabilityFailure,
+  recordObservabilityProblem,
+  recordObservabilitySuccess,
+  startObservabilityWait,
+  type ObservabilityHealthSeries,
+} from "./healthLog";
 
 const HTTP_BAD_GATEWAY = 502;
 const HTTP_BAD_REQUEST = 400;
@@ -44,6 +51,35 @@ async function replayBody(request: Request) {
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(decoded));
 }
 const MAX_DIAGNOSTIC_BYTES = 5_000_000;
+const DEFAULT_TIMEOUT_MS = 30_000;
+const HTTP_NOT_FOUND = 404;
+const HTTP_SERVER_ERROR = 500;
+
+/* What browsers send, by the last part of its path. */
+const REPORTS = {
+  diagnostics: "support",
+  errors: "errors",
+  replays: "replays",
+  vitals: "vitals",
+} as const;
+type Report = (typeof REPORTS)[keyof typeof REPORTS];
+
+const turnedAway = (report: Report) =>
+  recordObservabilityProblem("reports", report, "rejected");
+
+/* Reports Elysia refuses before a handler sees them: unreadable, or of another
+ * shape. The hook is global, so the host's own routes are left out. */
+const noteTurnedAway = (request: Request, error: unknown) => {
+  const status = Number(
+    error instanceof Object ? Reflect.get(error, "status") : Number.NaN,
+  );
+  if (!(status < HTTP_SERVER_ERROR) || request.method !== "POST") return;
+  const name = /\/api\/observability\/(\w+)\/?$/u.exec(
+    new URL(request.url).pathname,
+  )?.[1];
+  for (const [path, report] of Object.entries(REPORTS))
+    if (path === name) turnedAway(report);
+};
 
 type RelayEnvironment = Record<string, string | undefined>;
 export type ObservabilityRelayFetch = (
@@ -60,6 +96,8 @@ export type ManagedObservabilityRelayOptions = {
   redact?: (value: string) => string;
   release?: string;
   serverErrors?: boolean;
+  /** How long the platform may take to answer. Default 30 seconds. */
+  timeoutMs?: number;
   token: string;
 };
 
@@ -232,65 +270,96 @@ export const createManagedObservabilityRelay = (
   };
   const doFetch: ObservabilityRelayFetch = options.fetch ?? globalThis.fetch;
   const redact = options.redact ?? ((value: string) => value);
-  const upstream = async (url: URL, body: unknown, authorization = false) => {
-    const response = await doFetch(url, {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const ask = async (suffix: string, init: RequestInit, optional = false) => {
+    const response = await doFetch(destination(suffix), {
+      ...init,
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok && !(optional && response.status === HTTP_NOT_FOUND))
+      throw Object.assign(
+        new Error(`Observability upstream responded ${response.status}`),
+        { status: response.status },
+      );
+
+    return response;
+  };
+  /* Runs one exchange with the platform and notes how it went. */
+  const noted = async <Result>(
+    series: ObservabilityHealthSeries,
+    key: string,
+    exchange: () => Promise<Result>,
+  ) => {
+    const answered = startObservabilityWait(series);
+    try {
+      const result = await exchange();
+      recordObservabilitySuccess(series, key);
+
+      return result;
+    } catch (error) {
+      recordObservabilityFailure(series, key, error);
+      throw error;
+    } finally {
+      answered();
+    }
+  };
+  const upstream = (suffix: string, body: unknown) =>
+    ask(suffix, {
       body: JSON.stringify(body),
       headers: {
-        ...(authorization ? { authorization: `Bearer ${options.token}` } : {}),
+        authorization: `Bearer ${options.token}`,
         "content-type": "application/json",
       },
       method: "POST",
-      redirect: "error",
     });
-    if (!response.ok)
-      throw new Error(`Observability upstream responded ${response.status}`);
+  const relay = (report: Report, suffix: string, body: unknown) => {
+    recordObservabilitySuccess("reports", report);
+
+    return noted(report, "browser", () => upstream(suffix, body));
   };
-  const captureServerError = async (
+  const sendServerError = async (
     value: unknown,
     context?: ErrorsCaptureContext,
   ) => {
     const error = errorFrom(value);
-    await upstream(
-      destination("errors/ingest"),
-      {
-        ...(options.environment ? { environment: options.environment } : {}),
-        events: [
-          {
-            ...(context?.extra
-              ? {
-                  extra: redactContext(context.extra, redact) as Record<
-                    string,
-                    unknown
-                  >,
-                }
-              : {}),
-            level: context?.level ?? "error",
-            message: redact(error.message),
-            name: error.name,
-            ...(context?.replayId
-              ? { replayId: redact(context.replayId) }
-              : {}),
-            ...(context?.spanId ? { spanId: redact(context.spanId) } : {}),
-            ...(error.stack ? { stack: redact(error.stack) } : {}),
-            ...(context?.tags
-              ? {
-                  tags: Object.fromEntries(
-                    (
-                      Object.entries(context.tags) as Array<[string, string]>
-                    ).map(([key, value]) => [key, redact(value)]),
+    await upstream("errors/ingest", {
+      ...(options.environment ? { environment: options.environment } : {}),
+      events: [
+        {
+          ...(context?.extra
+            ? {
+                extra: redactContext(context.extra, redact) as Record<
+                  string,
+                  unknown
+                >,
+              }
+            : {}),
+          level: context?.level ?? "error",
+          message: redact(error.message),
+          name: error.name,
+          ...(context?.replayId ? { replayId: redact(context.replayId) } : {}),
+          ...(context?.spanId ? { spanId: redact(context.spanId) } : {}),
+          ...(error.stack ? { stack: redact(error.stack) } : {}),
+          ...(context?.tags
+            ? {
+                tags: Object.fromEntries(
+                  (Object.entries(context.tags) as Array<[string, string]>).map(
+                    ([key, value]) => [key, redact(value)],
                   ),
-                }
-              : {}),
-            ...(context?.traceId ? { traceId: redact(context.traceId) } : {}),
-          },
-        ],
-        project: options.project,
-        ...(options.release ? { release: options.release } : {}),
-        v: 1,
-      },
-      true,
-    );
+                ),
+              }
+            : {}),
+          ...(context?.traceId ? { traceId: redact(context.traceId) } : {}),
+        },
+      ],
+      project: options.project,
+      ...(options.release ? { release: options.release } : {}),
+      v: 1,
+    });
   };
+  const captureServerError = (value: unknown, context?: ErrorsCaptureContext) =>
+    noted("errors", "server", () => sendServerError(value, context));
   const serverBoundary =
     options.serverErrors === false
       ? new Elysia({ name: "@absolutejs/observability/server-errors-disabled" })
@@ -309,7 +378,8 @@ export const createManagedObservabilityRelay = (
       prefix: "/api/observability",
     })
       .use(serverBoundary)
-      .onError("global", ({ error, status }) => {
+      .onError("global", ({ error, request, status }) => {
+        noteTurnedAway(request, error);
         if (!(error instanceof ElysiaError) && !(error instanceof HTTPError))
           return status("Internal Server Error");
 
@@ -319,13 +389,15 @@ export const createManagedObservabilityRelay = (
         "/errors",
         { body: BeaconEnvelopeSchema },
         async ({ body, status }) => {
-          if (body.project !== options.project)
+          if (body.project !== options.project) {
+            turnedAway("errors");
             return status(
               HTTP_BAD_REQUEST,
               "Observability project does not match this runtime",
             );
+          }
           try {
-            await upstream(destination("errors/ingest"), body, true);
+            await relay("errors", "errors/ingest", body);
 
             return { accepted: body.events.length, project: options.project };
           } catch {
@@ -353,13 +425,15 @@ export const createManagedObservabilityRelay = (
           },
         },
         async ({ body, status }) => {
-          if (body.manifest.project !== options.project)
+          if (body.manifest.project !== options.project) {
+            turnedAway("replays");
             return status(
               HTTP_BAD_REQUEST,
               "Replay project does not match this runtime",
             );
+          }
           try {
-            await upstream(destination("replays/ingest"), body, true);
+            await relay("replays", "replays/ingest", body);
 
             return {
               accepted: body.chunks.length,
@@ -378,6 +452,7 @@ export const createManagedObservabilityRelay = (
             new TextEncoder().encode(JSON.stringify(body)).byteLength >
             MAX_DIAGNOSTIC_BYTES
           ) {
+            turnedAway("support");
             return status(413, "Support report exceeds the configured limit");
           }
           const candidate = body.bundle as Partial<SupportBundle>;
@@ -386,6 +461,7 @@ export const createManagedObservabilityRelay = (
             candidate.manifest?.project !== options.project ||
             !Array.isArray(candidate.markers)
           ) {
+            turnedAway("support");
             return status(HTTP_BAD_REQUEST, "Support report is invalid");
           }
           let bundle: SupportBundle;
@@ -409,10 +485,11 @@ export const createManagedObservabilityRelay = (
                 : { traceIds: candidate.correlations.traceIds }),
             });
           } catch {
+            turnedAway("support");
             return status(422, "Support report failed its privacy audit");
           }
           try {
-            await upstream(destination("diagnostics/ingest"), { bundle }, true);
+            await relay("support", "diagnostics/ingest", { bundle });
             return { accepted: 1, id: bundle.manifest.id };
           } catch {
             return status(
@@ -426,17 +503,23 @@ export const createManagedObservabilityRelay = (
        * settings for this project: the token stays here, on the server. */
       .get("/config", async ({ status }) => {
         try {
-          const response = await doFetch(destination("config"), {
-            redirect: "error",
-            headers: { authorization: `Bearer ${options.token}` },
-          });
-          if (!response.ok)
-            return status(
-              HTTP_BAD_GATEWAY,
-              "Observability settings are unavailable",
+          const settings = await noted("settings", "read", async () => {
+            /* An older platform has no settings: the app's own apply. */
+            const response = await ask(
+              "config",
+              { headers: { authorization: `Bearer ${options.token}` } },
+              true,
             );
 
-          return (await response.json()) as Record<string, unknown>;
+            return response.ok
+              ? ((await response.json()) as Record<string, unknown>)
+              : null;
+          });
+
+          return (
+            settings ??
+            status(HTTP_BAD_GATEWAY, "Observability settings are unavailable")
+          );
         } catch {
           return status(
             HTTP_BAD_GATEWAY,
@@ -445,13 +528,15 @@ export const createManagedObservabilityRelay = (
         }
       })
       .post("/vitals", { body: WebVitalSchema }, async ({ body, status }) => {
-        if (body.project !== options.project)
+        if (body.project !== options.project) {
+          turnedAway("vitals");
           return status(
             HTTP_BAD_REQUEST,
             "Web Vital project does not match this runtime",
           );
+        }
         try {
-          await upstream(destination("vitals/ingest"), body, true);
+          await relay("vitals", "vitals/ingest", body);
 
           return { accepted: 1, project: options.project };
         } catch {
