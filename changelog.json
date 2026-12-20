@@ -6,6 +6,20 @@
 			"changes": [
 				{
 					"kind": "added",
+					"summary": "A problem report says which page it was sent from, without the address's query or fragment, and which browser; `supportContext` adds to it",
+					"symbols": [
+						"createManagedObservability",
+						"ManagedObservabilityOptions"
+					]
+				}
+			],
+			"date": "2026-12-19",
+			"version": "0.10.0"
+		},
+		{
+			"changes": [
+				{
+					"kind": "added",
 					"summary": "`@absolutejs/observability/health`: checks for `@absolutejs/health` that tell whether errors, replays, web vitals and problem reports reach the platform, whether its settings can be read, and whether browsers' reports are turned away",
 					"symbols": [
 						"createObservabilityHealthChecks",

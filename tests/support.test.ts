@@ -46,4 +46,37 @@ describe("managed Support Mode", () => {
     await observability.close();
     globalThis.fetch = originalFetch;
   });
+
+  test("says which page and browser a problem was reported from", async () => {
+    const originalLocation = globalThis.location;
+    globalThis.location = new URL(
+      "https://shop.example.test/cart?reset=abc#secret",
+    ) as unknown as Location;
+    const report = async (
+      supportContext?: () => Record<string, unknown>,
+    ): Promise<Record<string, unknown> | undefined> => {
+      const observability = createManagedObservability({
+        project: "support-project",
+        replay: false,
+        ...(supportContext === undefined ? {} : { supportContext }),
+      });
+      observability.support?.start("checkout does nothing");
+      const bundle = await observability.support?.stop();
+      await observability.close();
+
+      return bundle?.context;
+    };
+    try {
+      expect(await report()).toEqual({
+        url: "https://shop.example.test/cart",
+        userAgent: navigator.userAgent,
+      });
+      /* The app's own context adds to it, and wins. */
+      expect(await report(() => ({ plan: "pro", url: "/cart" }))).toMatchObject(
+        { plan: "pro", url: "/cart" },
+      );
+    } finally {
+      globalThis.location = originalLocation;
+    }
+  });
 });

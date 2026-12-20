@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/observability",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Managed AbsoluteJS observability: correlated errors, Replay, vitals, traces, and user-authorized Support Mode through a credential-safe Elysia relay.",
   "repository": {
     "type": "git",
