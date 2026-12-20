@@ -94,6 +94,10 @@ const bundle = await observability.support?.stop();
 await observability.support?.send();
 ```
 
+A report says which page it was sent from (without the address's query or
+fragment) and which browser; `supportContext` adds to that, and wins when it
+names the same field.
+
 The support-session id joins the redacted HAR and console timeline to Replay,
 Beacon issues, release/environment metadata, and request-level trace ids. Replay
 is flushed before the bundle is forwarded. The same-origin relay re-creates and

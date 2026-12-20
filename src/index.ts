@@ -188,6 +188,19 @@ const replayOptions = (
   },
 });
 
+/* The page a problem was reported from and the browser it was seen in: the
+ * first two things anyone asks. The address goes without its query or
+ * fragment, which can carry what a visitor typed or a sign-in token. */
+const whereReported = (): Record<string, unknown> => {
+  const page = globalThis.location;
+  const agent = globalThis.navigator?.userAgent;
+
+  return {
+    ...(page === undefined ? {} : { url: `${page.origin}${page.pathname}` }),
+    ...(agent === undefined ? {} : { userAgent: agent }),
+  };
+};
+
 export const createManagedObservability = (
   options: ManagedObservabilityOptions,
 ): ManagedObservability => {
@@ -257,9 +270,10 @@ export const createManagedObservability = (
           ...(supportOptions.maxDurationMs === undefined
             ? {}
             : { maxDurationMs: supportOptions.maxDurationMs }),
-          ...(options.supportContext === undefined
-            ? {}
-            : { context: options.supportContext }),
+          context: async () => ({
+            ...whereReported(),
+            ...(await options.supportContext?.()),
+          }),
           ...(options.supportIssueFingerprints === undefined
             ? {}
             : { issueFingerprints: options.supportIssueFingerprints }),
