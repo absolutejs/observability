@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/observability",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Managed AbsoluteJS observability: correlated errors, Replay, vitals, traces, and user-authorized Support Mode through a credential-safe Elysia relay.",
   "repository": {
     "type": "git",
@@ -37,7 +37,8 @@
       "import": "./dist/manifest.js",
       "default": "./dist/manifest.js"
     },
-    "./manifest.json": "./dist/manifest.json"
+    "./manifest.json": "./dist/manifest.json",
+    "./diagnostics": "./diagnostics.mjs"
   },
   "publishConfig": {
     "access": "public"
@@ -47,7 +48,8 @@
     "LICENSE",
     "README.md",
     "changelog.json",
-    "dist"
+    "dist",
+    "diagnostics.mjs"
   ],
   "scripts": {
     "build": "rm -rf dist && bun build src/index.ts --outdir dist --root ./src --sourcemap --target=browser --external @absolutejs/beacon --external '@absolutejs/beacon/*' --external @absolutejs/diagnostics --external '@absolutejs/diagnostics/*' --external @absolutejs/replay --external '@absolutejs/replay/*' && bun build src/elysia.ts src/health.ts src/manifest.ts --outdir dist --root ./src --sourcemap --target=bun --external @absolutejs/beacon --external @absolutejs/diagnostics --external '@absolutejs/diagnostics/*' --external @absolutejs/errors --external @absolutejs/handoff --external @absolutejs/manifest --external @absolutejs/replay --external typebox --external elysia && tsc --project tsconfig.build.json && absolute-manifest emit",
@@ -66,7 +68,9 @@
     "elysia"
   ],
   "absolutejs": {
-    "manifestContract": 2
+    "manifestContract": 2,
+    "doctorContract": 1,
+    "doctorHostChecks": true
   },
   "dependencies": {
     "@absolutejs/beacon": "^0.7.0-beta.42",

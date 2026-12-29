@@ -6,6 +6,16 @@
 			"changes": [
 				{
 					"kind": "added",
+					"summary": "Ship offline observability diagnostics through the ./diagnostics export for Doctor 0.147.0 and later."
+				}
+			],
+			"date": "2026-12-29",
+			"version": "0.10.1"
+		},
+		{
+			"changes": [
+				{
+					"kind": "added",
 					"summary": "A problem report says which page it was sent from, without the address's query or fragment, and which browser; `supportContext` adds to it",
 					"symbols": [
 						"createManagedObservability",
