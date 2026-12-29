@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createManagedObservabilityRelay } from "../src/elysia";
-import { withRemoteSettings } from "../src/index";
+import { createManagedObservability, withRemoteSettings } from "../src/index";
 
 const PROJECT_ID = "6756f6d7-8e09-4ef9-b445-ed07092748ac";
 
@@ -68,3 +68,34 @@ test("the platform's settings win over the app's options, and only those it send
     vitals: true,
   });
 });
+
+for (const ok of [true, false])
+  test(
+    "close prevents replay startup after delayed settings " + ok,
+    async () => {
+      const original = globalThis.fetch;
+      const pending = Promise.withResolvers<Response>();
+      globalThis.fetch = (() => pending.promise) as unknown as typeof fetch;
+      try {
+        const managed = createManagedObservability({
+          project: PROJECT_ID,
+          support: false,
+          vitals: false,
+          signals: false,
+        });
+        expect(managed.replay).toBeUndefined();
+        const closing = managed.close();
+        pending.resolve(
+          ok
+            ? Response.json({ replay: true })
+            : new Response(null, { status: 503 }),
+        );
+        const settings = await managed.settings;
+        await closing;
+        expect(settings).toEqual(ok ? { replay: true } : null);
+        expect(managed.replay).toBeUndefined();
+      } finally {
+        globalThis.fetch = original;
+      }
+    },
+  );

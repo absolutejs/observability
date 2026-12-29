@@ -299,10 +299,12 @@ export const createManagedObservability = (
           },
         });
 
+  let closed = false;
   const settings =
     remoteTarget === null
       ? Promise.resolve(null)
       : loadRemoteSettings(remoteTarget).then((remote) => {
+          if (closed) return remote;
           const merged =
             remote === null ? options : withRemoteSettings(options, remote);
           if (merged.replay !== false && sampledIn(remote?.replaySampleRate))
@@ -317,6 +319,7 @@ export const createManagedObservability = (
     beacon,
     settings,
     close: async () => {
+      closed = true;
       support?.discard();
       await Promise.all([beacon.close(), replay?.stop()]);
     },
