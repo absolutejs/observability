@@ -1,81 +1,150 @@
-// Static checks only. Never evaluate caller expressions or report option values.
+const from = "@absolutejs/observability";
 const targets = [
-  {
-    name: "createManagedObservabilityRelay",
-    from: "@absolutejs/observability/elysia",
-    fields: {
-      endpoint: "string",
-      environment: "string",
-      fetch: "function",
-      onCaptureError: "function",
-      project: "string",
-      redact: "function",
-      release: "string",
-      serverErrors: "boolean",
-      timeoutMs: "number",
-      token: "string",
-    },
-  },
-  {
-    name: "createManagedObservability",
-    from: "@absolutejs/observability",
-    fields: {
-      environment: "string",
-      project: "string",
-      release: "string",
-      sampleRate: "number",
-      signals: "boolean",
-      vitals: "boolean",
-      replay: "boolean",
-      supportContext: "function",
-      supportIssueFingerprints: "function",
-      supportTraceIds: "function",
-      maskAllInputs: "boolean",
-      maskAllText: "boolean",
-      recordCanvas: "boolean",
-      flushIntervalMs: "number",
-      maxBatch: "number",
-    },
-  },
+  ...[
+    "createManagedObservability",
+    "withRemoteSettings",
+    "connectManagedSupportReport",
+  ].map((name) => ({ from, name })),
+  ...[
+    "createManagedObservabilityRelay",
+    "createManagedObservabilityRelayFromEnv",
+    "captureHandoffContradiction",
+  ].map((name) => ({ from: from + "/elysia", name })),
+  { from: from + "/health", name: "createObservabilityHealthChecks" },
 ];
-function inspectObservability(review, { absent, unknown }) {
-  const { call, errors, pending } = review;
-  const target = targets.find(
-    (entry) => entry.name === call.name && entry.from === call.from,
-  );
-  for (const [key, kind] of Object.entries(target.fields)) {
-    const field = call.argumentField?.(0, key);
-    if (!field || field.literal === absent) {
-      continue;
+function inspectObservability(r, { absent, unknown }) {
+  const { call: c, errors, pending, warnings, get, prod } = r;
+  const second = (k) => c.argumentLiteral(1, k);
+  const text = (v) => typeof v === "string" && !!v.trim();
+  const ratio = (v) => Number.isFinite(v) && v >= 0 && v <= 1;
+  const flag = (v) => typeof v === "boolean";
+  function check(k, v, test, optional = true) {
+    if (v === unknown) pending.add(k);
+    else if (!(optional && v === absent) && !test(v)) errors.add("Check " + k);
+  }
+  function project(k) {
+    check(
+      k,
+      get(k),
+      (v) => text(v) && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(v),
+      false,
+    );
+  }
+  function timer(k) {
+    r.limit(k);
+    r.range(k, 2147483647);
+  }
+  function endpoint(k, relative = false) {
+    r.endpoint(k, relative);
+    const v = get(k);
+    if (!text(v)) return;
+    if (/[\\\r\n]/.test(v)) errors.add("Check " + k + " path");
+    if (!relative && /[?#]/.test(v))
+      errors.add("Remove query and fragment from " + k);
+    if (relative && prod && !v.startsWith("/"))
+      warnings.add("Verify the destination is an approved relay for " + k);
+  }
+  if (c.name === "createObservabilityHealthChecks") {
+    for (const k of ["windowMs", "stuckAfterMs", "failAfter"]) r.limit(k);
+    r.limit("graceMs", 0);
+    r.callback("now", true);
+    r.optionalText("group");
+    for (const k of ["warnShare", "warnRefusedShare"]) check(k, get(k), ratio);
+    return;
+  }
+  if (c.name === "captureHandoffContradiction") {
+    check("capture", c.argumentCallback(0), (v) => v === true, false);
+    check("contradiction", second("contradiction"), flag, false);
+    return;
+  }
+  if (c.name === "connectManagedSupportReport") {
+    r.required("$self");
+    const enabled = c.argumentFactoryLiteral(0, "support");
+    if (enabled === false) warnings.add("Support is disabled on this client");
+    check("tagName", second("tagName"), text);
+    return;
+  }
+  const env = c.name === "createManagedObservabilityRelayFromEnv";
+  if (env || c.name === "createManagedObservabilityRelay") {
+    if (env && get("$self") === absent) {
+      pending.add("server environment");
+      return;
     }
-    const { literal: value, callback } = field;
-    if (value === unknown && callback === unknown) {
-      pending.add(key);
-      continue;
+    const key = env ? "ABSOLUTE_OBSERVABILITY_TOKEN" : "token",
+      dest = env ? "ABSOLUTE_OBSERVABILITY_ENDPOINT" : "endpoint";
+    project(env ? "ABSOLUTE_PROJECT_ID" : "project");
+    r.text(key);
+    r.text(dest);
+    endpoint(dest);
+    if (prod && text(get(key)))
+      warnings.add("Load relay credentials from a secret source");
+    if (!env) {
+      for (const k of ["fetch", "redact", "onCaptureError"])
+        r.callback(k, true);
+      check("serverErrors", get("serverErrors"), flag);
+      timer("timeoutMs");
+      r.optionalText("environment");
+      r.optionalText("release");
     }
-    const valid = Array.isArray(kind)
-      ? kind.includes(value)
-      : kind === "function"
-        ? callback === true
-        : typeof value === kind;
-    if (!valid) {
-      errors.add(
-        "Set " +
-          key +
-          " to " +
-          (Array.isArray(kind) ? "one of " + kind.join(", ") : "a " + kind),
+    return;
+  }
+  project("project");
+  r.optionalText("release");
+  r.optionalText("environment");
+  if (get("token") !== absent) {
+    if (get("token") === unknown && !c.envKey?.("token"))
+      pending.add("browser credentials");
+    else errors.add("Keep token on the server");
+  }
+  const keys = [
+    "signals",
+    "vitals",
+    "maskAllInputs",
+    "maskAllText",
+    "recordCanvas",
+    "replay",
+  ];
+  for (const k of keys) check(k, get(k), flag);
+  check("sampleRate", get("sampleRate"), ratio);
+  for (const k of [
+    "supportContext",
+    "supportIssueFingerprints",
+    "supportTraceIds",
+  ])
+    r.callback(k, true);
+  timer("flushIntervalMs");
+  r.limit("maxBatch");
+  for (const k of ["support", "remoteSettings"]) {
+    const v = get(k);
+    if (v === absent || flag(v) || !r.object(k)) continue;
+    endpoint(k + ".endpoint", true);
+    if (k === "support") {
+      timer("support.expiresInMs");
+      timer("support.maxDurationMs");
+      check(
+        "support.propagateDiagnosticId",
+        get("support.propagateDiagnosticId"),
+        flag,
       );
-      continue;
-    }
-    if (["project"].includes(key) && !(value.trim().length > 0))
-      errors.add("Use nonblank text for " + key);
-    if (
-      ["timeoutMs", "maxBatch"].includes(key) &&
-      !(Number.isSafeInteger(value) && value > 0)
-    )
-      errors.add("Use a positive integer for " + key);
-    if (["sampleRate"].includes(key) && !(value >= 0 && value <= 1))
-      errors.add("Use a ratio from 0 to 1 for " + key);
+      if (prod && get("support.propagateDiagnosticId") === true)
+        warnings.add("Review diagnostic ID propagation");
+    } else timer("remoteSettings.timeoutMs");
+  }
+  const merge = c.name === "withRemoteSettings";
+  if (merge) {
+    if (c.argumentLiteral(1) === absent) errors.add("Supply remote settings");
+    for (const k of [...keys, "support"]) check(k, second(k), flag);
+    for (const k of ["sampleRate", "replaySampleRate"])
+      check(k, second(k), ratio);
+  }
+  const effective = (k) => (merge && second(k) !== absent ? second(k) : get(k));
+  if (prod && effective("replay") !== false) {
+    if (effective("maskAllInputs") === false)
+      errors.add("Enable maskAllInputs for production replay");
+    if (effective("maskAllText") === false)
+      warnings.add("Review unmasked page text");
+    if (effective("recordCanvas") === true)
+      warnings.add("Review consent for canvas capture");
   }
 }
 export default {

@@ -5,6 +5,19 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Review managed capture, remote settings, support wiring, relay configuration, handoff capture and health with Doctor.",
+					"symbols": [
+						"createManagedObservability"
+					]
+				}
+			],
+			"date": "2026-12-29",
+			"version": "0.10.3"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Prevent late settings responses and fallback handling from starting replay after managed observability closes.",
 					"symbols": [
